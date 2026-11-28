@@ -613,6 +613,43 @@
         }
     }
 
+    function avplayState() {
+        if (!hasAvPlay()) {
+            return null;
+        }
+
+        try {
+            return webapis.avplay.getState();
+        } catch (err) {
+            return null;
+        }
+    }
+
+    // After a prepare error AVPlay can keep the broken pipeline alive: the next
+    // open() is accepted but never requests the URL, so every retry times out.
+    // stop()/close() are best-effort because they throw outside their states.
+    function resetAvPlay() {
+        if (!hasAvPlay()) {
+            return;
+        }
+
+        var before = avplayState();
+
+        try {
+            webapis.avplay.stop();
+        } catch (err) {
+            // stop() is only valid while playing or paused.
+        }
+
+        try {
+            webapis.avplay.close();
+        } catch (err) {
+            // close() can throw when the player is already idle.
+        }
+
+        console.log('[AVPlay] reset ' + before + ' -> ' + avplayState());
+    }
+
     // AVPlay reports 0 for a growing HLS event playlist, so the OSD would
     // show no duration and the seek bar could not be used. Sum the segment
     // durations from the playlist instead.
@@ -928,8 +965,7 @@
                         console.error('[AVPlay] prepare timed out');
 
                         if (generation === self._streamGeneration) {
-                            safeStop();
-                            safeClose();
+                            resetAvPlay();
                         }
 
                         reject({
@@ -1020,6 +1056,10 @@
                                 type: 'MEDIA_DECODE_ERROR'
                             }]);
                         } else {
+                            if (generation === self._streamGeneration) {
+                                resetAvPlay();
+                            }
+
                             finish({
                                 type: 'MEDIA_NOT_SUPPORTED'
                             });
@@ -1084,8 +1124,7 @@
                         console.error('[AVPlay] prepare failed', err);
 
                         if (generation === self._streamGeneration) {
-                            safeStop();
-                            safeClose();
+                            resetAvPlay();
                         }
 
                         finish({
@@ -1096,8 +1135,7 @@
                     console.error('[AVPlay] open failed', err);
 
                     if (generation === self._streamGeneration) {
-                        safeStop();
-                        safeClose();
+                        resetAvPlay();
                     }
 
                     finish({
@@ -1370,15 +1408,14 @@
                     self._proxyLastStartMs = info.startMs;
                     proxy.lastOffset = info.offset;
 
-                    try {
-                        safeStop();
-                        safeClose();
-                    } catch (err) {
-                        console.warn('[AVPlay] proxy close failed', err);
-                    }
+                    resetAvPlay();
+
+                    // Give the decoder a little longer to settle after a
+                    // failure; a too-fast reopen leaves prepare() hanging.
+                    var settleMs = 400 + (self._proxySeekRetries * 600);
 
                     return new Promise(function (resolve) {
-                        setTimeout(resolve, 250);
+                        setTimeout(resolve, settleMs);
                     }).then(function () {
                         return self.play(self._currentPlayOptions);
                     });
@@ -1403,15 +1440,11 @@
                         startMs: self._proxyLastStartMs,
                         offset: proxy.lastOffset,
                         retries: self._proxySeekRetries,
+                        state: avplayState(),
                         error: (err && (err.type || err.message)) || String(err)
                     });
 
-                    try {
-                        safeStop();
-                        safeClose();
-                    } catch (closeError) {
-                        console.warn('[AVPlay] proxy close after failure failed', closeError);
-                    }
+                    resetAvPlay();
 
                     if (self._proxySeekRetries < 3 && self._proxyLastStartMs != null) {
                         self._proxySeekRetries += 1;
